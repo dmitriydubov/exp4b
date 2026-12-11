@@ -9,7 +9,6 @@ import com.example.billing.domain.Plan;
 import com.example.billing.domain.Subscription;
 import com.example.billing.domain.SubscriptionPolicy;
 import com.example.billing.domain.SubscriptionStatus;
-import java.time.Clock;
 import java.time.LocalDate;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,26 +24,23 @@ public class SubscriptionService {
     private final AccountService accounts;
     private final PlanService plans;
     private final InvoiceRepository invoices;
-    private final AuditService audit;
-    private final IdGenerator ids;
-    private final Clock clock;
+    private final CreditService credits;
+    private final ServiceRuntime runtime;
 
     public SubscriptionService(
             SubscriptionRepository subscriptions,
             AccountService accounts,
             PlanService plans,
             InvoiceRepository invoices,
-            AuditService audit,
-            IdGenerator ids,
-            Clock clock
+            CreditService credits,
+            ServiceRuntime runtime
     ) {
         this.subscriptions = subscriptions;
         this.accounts = accounts;
         this.plans = plans;
         this.invoices = invoices;
-        this.audit = audit;
-        this.ids = ids;
-        this.clock = clock;
+        this.credits = credits;
+        this.runtime = runtime;
     }
 
     @Transactional
@@ -57,10 +53,13 @@ public class SubscriptionService {
         Subscription subscription = buildNewSubscription(account.id(), plan, seats, startDate);
         subscriptions.insert(subscription);
         Invoice initial = InvoiceCalculator.recurringInvoice(
-                new InvoiceDraft(ids.nextId(), subscription, subscription.createdAt()), plan);
+                new InvoiceDraft(runtime.ids().nextId(), subscription, subscription.createdAt()),
+                plan, account.creditBalance());
         invoices.insert(initial);
-        audit.append(ENTITY_SUBSCRIPTION, subscription.id(), "SUBSCRIPTION_CREATED", "plan=" + plan.code() + ",seats=" + seats);
-        audit.append(ENTITY_INVOICE, initial.id(), "INVOICE_ISSUED", "kind=RECURRING,total=" + initial.total());
+        credits.applyToInvoice(account.id(), account.creditBalance(), initial);
+        runtime.audit().append(
+                ENTITY_SUBSCRIPTION, subscription.id(), "SUBSCRIPTION_CREATED", "plan=" + plan.code() + ",seats=" + seats);
+        runtime.audit().append(ENTITY_INVOICE, initial.id(), "INVOICE_ISSUED", "kind=RECURRING,total=" + initial.total());
         return new SubscriptionCreationResult(subscription, initial);
     }
 
@@ -97,7 +96,7 @@ public class SubscriptionService {
     }
 
     private Account requireActiveAccount(String rawAccountId) {
-        Account account = accounts.getById(rawAccountId);
+        Account account = accounts.lockById(rawAccountId);
         if (account.status() != AccountStatus.ACTIVE) {
             throw BillingException.unprocessable("ACCOUNT_SUSPENDED", account.id());
         }
@@ -121,14 +120,14 @@ public class SubscriptionService {
     private Subscription buildNewSubscription(String accountId, Plan plan, int seats, LocalDate startDate) {
         LocalDate endDate = SubscriptionPolicy.nextPeriodEnd(startDate, plan.cycle());
         return new Subscription(
-                ids.nextId(),
+                runtime.ids().nextId(),
                 accountId,
                 plan.code(),
                 seats,
                 SubscriptionStatus.ACTIVE,
                 startDate,
                 endDate,
-                clock.instant(),
+                runtime.clock().instant(),
                 1L
         );
     }
@@ -138,7 +137,7 @@ public class SubscriptionService {
         if (!subscriptions.update(updated, current.version())) {
             throw BillingException.conflict("CONCURRENT_MODIFICATION", current.id());
         }
-        audit.append(ENTITY_SUBSCRIPTION, current.id(), eventType, "status=" + nextStatus.name());
+        runtime.audit().append(ENTITY_SUBSCRIPTION, current.id(), eventType, "status=" + nextStatus.name());
         return updated;
     }
 }

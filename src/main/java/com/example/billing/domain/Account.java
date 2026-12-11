@@ -7,6 +7,7 @@ public record Account(
         String externalRef,
         String name,
         AccountStatus status,
-        Instant createdAt
+        Instant createdAt,
+        Money creditBalance
 ) {
 }

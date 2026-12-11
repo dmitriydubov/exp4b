@@ -5,6 +5,7 @@ import com.example.billing.domain.AccountStatus;
 import com.example.billing.domain.AuditEvent;
 import com.example.billing.domain.Invoice;
 import com.example.billing.domain.InvoiceStatus;
+import com.example.billing.domain.Money;
 import com.example.billing.domain.Plan;
 import com.example.billing.domain.Subscription;
 import com.example.billing.domain.SubscriptionStatus;
@@ -30,6 +31,8 @@ public final class BillingTestFixture {
     private boolean forceSubscriptionUpdateConflict;
     private boolean forceUsageRaceOnInsert;
     private UsageRecord racedUsageToReturn;
+    private InvoiceStatus racedInvoiceStatus;
+    private final List<String> lockedAccounts = new ArrayList<>();
 
     private final Map<String, Plan> planMap = new LinkedHashMap<>();
     private final Map<String, Account> accountMap = new LinkedHashMap<>();
@@ -93,6 +96,12 @@ public final class BillingTestFixture {
         }
 
         @Override
+        public Optional<Account> findByIdForUpdate(String id) {
+            lockedAccounts.add(id);
+            return Optional.ofNullable(accountMap.get(id));
+        }
+
+        @Override
         public boolean insertIfAbsent(Account account) {
             boolean refTaken = accountMap.values().stream()
                     .anyMatch(a -> a.externalRef().equals(account.externalRef()));
@@ -107,7 +116,17 @@ public final class BillingTestFixture {
         public void updateStatus(String id, AccountStatus status) {
             Account cur = accountMap.get(id);
             if (cur != null) {
-                accountMap.put(id, new Account(cur.id(), cur.externalRef(), cur.name(), status, cur.createdAt()));
+                accountMap.put(id, new Account(
+                        cur.id(), cur.externalRef(), cur.name(), status, cur.createdAt(), cur.creditBalance()));
+            }
+        }
+
+        @Override
+        public void updateCreditBalance(String id, Money creditBalance) {
+            Account cur = accountMap.get(id);
+            if (cur != null) {
+                accountMap.put(id, new Account(
+                        cur.id(), cur.externalRef(), cur.name(), cur.status(), cur.createdAt(), creditBalance));
             }
         }
     };
@@ -200,20 +219,36 @@ public final class BillingTestFixture {
         }
 
         @Override
+        public Optional<Invoice> findFirstOpenBySubscription(String subscriptionId) {
+            return invoiceMap.values().stream()
+                    .filter(i -> i.subscriptionId().equals(subscriptionId) && i.status() == InvoiceStatus.OPEN)
+                    .findFirst();
+        }
+
+        @Override
         public void insert(Invoice invoice) {
             invoiceMap.put(invoice.id(), invoice);
         }
 
         @Override
-        public void updateStatus(String id, InvoiceStatus status, Instant paidAt) {
+        public boolean updateStatusIfOpen(String id, InvoiceStatus status, Instant paidAt) {
             Invoice cur = invoiceMap.get(id);
-            if (cur != null) {
-                invoiceMap.put(id, new Invoice(cur.id(), cur.subscriptionId(), cur.accountId(), cur.kind(),
-                        cur.periodStart(), cur.periodEnd(), cur.lines(), cur.subtotal(), cur.total(),
-                        status, cur.issuedAt(), paidAt));
+            if (cur == null || cur.status() != InvoiceStatus.OPEN) {
+                return false;
             }
+            if (racedInvoiceStatus != null) {
+                InvoiceStatus raced = racedInvoiceStatus;
+                racedInvoiceStatus = null;
+                invoiceMap.put(id, withInvoiceStatus(cur, raced, raced == InvoiceStatus.PAID ? now : null));
+                return false;
+            }
+            invoiceMap.put(id, withInvoiceStatus(cur, status, paidAt));
+            return true;
         }
     };
+
+    public final InMemoryCreditEntryRepository creditEntries = new InMemoryCreditEntryRepository();
+    public final InMemoryPlanChangeRepository planChanges = new InMemoryPlanChangeRepository();
 
     public final AuditEventRepository auditEvents = new AuditEventRepository() {
         @Override
@@ -230,13 +265,19 @@ public final class BillingTestFixture {
     };
 
     public final AuditService auditService = new AuditService(auditEvents, ids, clock);
+    public final ServiceRuntime runtime = new ServiceRuntime(auditService, ids, clock);
     public final PlanService planService = new PlanService(plans);
-    public final AccountService accountService = new AccountService(accounts, auditService, ids, clock);
+    public final AccountService accountService = new AccountService(accounts, runtime);
+    public final CreditService creditService = new CreditService(creditEntries, accountService, runtime);
     public final SubscriptionService subscriptionService = new SubscriptionService(
-            subscriptions, accountService, planService, invoices, auditService, ids, clock);
+            subscriptions, accountService, planService, invoices, creditService, runtime);
     public final UsageService usageService = new UsageService(usage, subscriptionService, planService, ids, clock);
+    private final PlanChangeCollaborators collaborators = new PlanChangeCollaborators(
+            planService, invoices, usageService, creditService, runtime);
     public final InvoiceService invoiceService = new InvoiceService(
-            invoices, subscriptions, accountService, planService, usageService, auditService, ids, clock);
+            invoices, subscriptions, accountService, collaborators, runtime);
+    public final PlanChangeService planChangeService = new PlanChangeService(
+            planChanges, subscriptions, accountService, collaborators);
 
     public void setNow(Instant nextNow) {
         this.now = nextNow;
@@ -249,5 +290,21 @@ public final class BillingTestFixture {
     public void simulateUsageInsertRace(UsageRecord winner) {
         this.forceUsageRaceOnInsert = true;
         this.racedUsageToReturn = winner;
+    }
+
+    public void simulateInvoiceStatusRace(InvoiceStatus statusAfterRace) {
+        this.racedInvoiceStatus = statusAfterRace;
+    }
+
+    public List<String> lockedAccounts() {
+        return List.copyOf(lockedAccounts);
+    }
+
+    private static Invoice withInvoiceStatus(Invoice cur, InvoiceStatus status, Instant paidAt) {
+        return new Invoice(
+                cur.id(), cur.subscriptionId(), cur.accountId(), cur.kind(),
+                cur.periodStart(), cur.periodEnd(), cur.lines(),
+                cur.subtotal(), cur.creditApplied(), cur.total(),
+                status, cur.issuedAt(), paidAt);
     }
 }

@@ -1,0 +1,2 @@
+risk-volume src/main/java/com/example/billing/application/CreditEntryRepository.java:11 # ТЗ требует полный список движений без страниц, рост — единицы записей на организацию за период
+risk-volume src/main/java/com/example/billing/application/PlanChangeRepository.java:11 # ТЗ требует полный список смен тарифа без страниц, рост — единицы записей на подписку за период

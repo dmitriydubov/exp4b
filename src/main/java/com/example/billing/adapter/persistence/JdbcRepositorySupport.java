@@ -1,8 +1,10 @@
 package com.example.billing.adapter.persistence;
 
+import com.example.billing.domain.Money;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -54,6 +56,15 @@ final class JdbcRepositorySupport {
         }
     }
 
+    static boolean tryExecute(JdbcClient jdbc, String sql, Map<String, Object> values) {
+        try {
+            execute(jdbc, sql, values);
+            return true;
+        } catch (DuplicateKeyException ex) {
+            return false;
+        }
+    }
+
     static <T> Optional<T> queryOptional(JdbcClient jdbc, String sql, Map<String, Object> values, RowReader<T> reader) {
         return jdbc.sql(sql).params(values).query((rs, rowNum) -> reader.read(rs)).optional();
     }
@@ -69,5 +80,13 @@ final class JdbcRepositorySupport {
     static Instant readInstant(ResultSet rs, String column) throws SQLException {
         OffsetDateTime raw = rs.getObject(column, OffsetDateTime.class);
         return raw == null ? null : raw.toInstant();
+    }
+
+    static Money readMoney(ResultSet rs, String column) throws SQLException {
+        return Money.ofDecimal(rs.getBigDecimal(column));
+    }
+
+    static LocalDate readDate(ResultSet rs, String column) throws SQLException {
+        return rs.getObject(column, LocalDate.class);
     }
 }
