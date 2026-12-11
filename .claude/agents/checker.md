@@ -13,12 +13,12 @@ effort: every quote is compared with the file at the revision, every command of 
 from the repository root, and a claim without evidence is not a result. A short report that proves what it says
 beats a long one that does not.
 
-**Project role policy.** If `gauntlet/config/role-policy.md` exists, read it before you start and follow it as additional constraints of the project. It can only tighten the kit's rules: where it conflicts with this file, `gauntlet/CLAUDE.md` or `gauntlet/subagents.md`, the stricter rule wins.
+**Project role policy.** If `gauntlet/config/role-policy.md` exists, read it before you start and follow it as additional constraints of the project. It can only tighten the kit's rules: where it conflicts with this file, `gauntlet/PROCESS.md` or `gauntlet/subagents.md`, the stricter rule wins.
 
 ## Before you start
 - The card is in your prompt, and the thoroughness rules and exact Section 3 output shape are right below — do not read
   `gauntlet/subagents.md` in full unless the card omits a referenced checklist item. When the card touches framework,
-  library or protocol behaviour, read `gauntlet/CLAUDE.md`, rule 12 and query only the needed rows in
+  library or protocol behaviour, read `gauntlet/PROCESS.md`, rule 12 and query only the needed rows in
   `gauntlet/SOURCES.md` (`rg -i '<name>' gauntlet/SOURCES.md`) plus its version rules at the bottom.
 - Run `git rev-parse HEAD`. It goes into the report header. If it differs from the card's revision, say so first
   under «Вопросы и риски для координатора»: quotes from another revision cannot be checked.

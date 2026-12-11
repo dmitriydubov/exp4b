@@ -1,16 +1,20 @@
 {
   "files": {
     ".claude/agents/checker.md": [
-      "649a123b7bd8e14be9b6d8cdcac58e90c13a7ef520238024f9ca5edad3dbc56f"
+      "649a123b7bd8e14be9b6d8cdcac58e90c13a7ef520238024f9ca5edad3dbc56f",
+      "514f566bdcc282e6669601a2aa5b6fb5aff94b927bbbdd60f57ec3835dbea845"
     ],
     ".claude/agents/hardener.md": [
-      "9141403e9fc6f338621200022aff6a02612afe3def03b329f072b475f6d9230b"
+      "9141403e9fc6f338621200022aff6a02612afe3def03b329f072b475f6d9230b",
+      "89be634e62c78fbeba759296242305a889ba1ada18c506330468ed045410d84d"
     ],
     ".claude/agents/reviewer.md": [
-      "ed523a79a0b7aaa8b4ab98ea679005cb21a5301d571428b0a6475091135d812b"
+      "ed523a79a0b7aaa8b4ab98ea679005cb21a5301d571428b0a6475091135d812b",
+      "60d405021c022e78c53bc2687eae84f988e49ba5fcc4c7d5dd4d57304239fa97"
     ],
     ".claude/agents/specifier.md": [
-      "22d4203cf0189e87a057a3b260a2483bad621a2c54e11fef2663c2a849fd9caa"
+      "22d4203cf0189e87a057a3b260a2483bad621a2c54e11fef2663c2a849fd9caa",
+      "8ee190cf65b4fa4d3f3ffdb57aa9b66e3eef43bd273b6983eb751499b9b45881"
     ],
     ".github/workflows/gauntlet.yml": [
       "23d348a0ce5c35426700bfd49ac76844aad14a6d830628ac032611cd2c88f7c9"
@@ -18,5 +22,10 @@
     ".github/workflows/gauntlet-kit.yml": [
       "d45ba2e943b4dac5c9c2dd356ffd640df84f87d1b13fee311bea8d6bef83a319"
     ]
+  },
+  "kit": {
+    "revision": "5.2.0",
+    "date": "2026-12-10",
+    "bundle_sha256": "050db0cbc2b064f4179284b321a61bbb807fe2ce98d2cfa3fad798c1da778ba9"
   }
 }

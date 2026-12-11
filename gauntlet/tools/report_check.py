@@ -618,6 +618,41 @@ class Loaded:
         return self.lined
 
 
+FILTER_KEY_RE = re.compile(rb"^filter\.(.*)\.(clean|process|smudge|required)$", re.S)
+
+
+def git_filter_overrides(root):
+    """([`-c`, ...], None) disabling clean/process/smudge/required for each configured filter driver, or (None, why).
+    `git -c` takes the text up to the first = for the key, so a driver whose name holds = cannot be switched off this
+    way (a line break Git allows in no key): nothing is re-run then, and the reason shows the key as a bytes literal,
+    which gives its bytes back."""
+    fcode, fout, ferr = run_git(root, "config", "--null", "--name-only", "--list", binary=True)
+    if fcode not in (0, 1):
+        return None, "git config: " + ferr
+    drivers, seen = [], set()
+    for key in (k for k in fout.split(b"\0") if k):
+        m = FILTER_KEY_RE.match(key)
+        if not m:
+            continue
+        drv = m.group(1)
+        if b"=" in drv or b"\n" in drv:
+            what = "«=»" if b"=" in drv else "перевод строки"
+            return None, f"фильтр Git не отключить: ключ {key!r} нельзя передать через git -c - в имени драйвера {what}"
+        if drv not in seen:
+            seen.add(drv)
+            drivers.append(drv)
+    overrides = []
+    for drv in drivers:
+        try:
+            s = drv.decode("utf-8")
+            overrides += ["-c", f"filter.{s}.clean=", "-c", f"filter.{s}.process=",
+                          "-c", f"filter.{s}.smudge=", "-c", f"filter.{s}.required=false"]
+        except UnicodeDecodeError:
+            overrides += ["-c", b"filter." + drv + b".clean=", "-c", b"filter." + drv + b".process=",
+                          "-c", b"filter." + drv + b".smudge=", "-c", b"filter." + drv + b".required=false"]
+    return overrides, None
+
+
 class Repo:
     def __init__(self, directory):
         self.dir = os.path.abspath(directory)
@@ -636,18 +671,15 @@ class Repo:
         return self.commit("HEAD")
 
     def dirty(self):
-        # disable clean/process/smudge filters so checking tree cleanliness never runs repo-configured programs
-        fcode, fout, ferr = run_git(self.root, "config", "--null", "--name-only", "--get-regexp",
-                                    r"^filter\..*\.(clean|process|smudge|required)$", binary=True)
-        if fcode not in (0, 1):
-            return ["git config: " + ferr]
-        overrides = []
-        for key in (k for k in fout.decode("utf-8", "replace").split("\0") if k):
-            if "=" in key or "\n" in key:
-                return [f"git config: unsupported filter key {key!r}"]
-            overrides += ["-c", f"{key}=false" if key.endswith(".required") else f"{key}="]
+        """(the lines of git status --porcelain, None), or (None, why the state of the working tree is not known):
+        an error is no changed path."""
+        overrides, why = git_filter_overrides(self.root)
+        if why:
+            return None, why
         code, out, err = run_git(self.root, *overrides, "status", "--porcelain", "--untracked-files=normal")
-        return [l for l in out.splitlines() if l.strip()] if code == 0 else ["git status: " + err]
+        if code != 0:
+            return None, "git status: " + err
+        return [l for l in out.splitlines() if l.strip()], None
 
     def trees(self):
         """The real paths of the repository's working trees, the most nested first: the root and every linked
@@ -1582,8 +1614,11 @@ def runnable(command, root, repo=None):
         # disabled; diff.external and diff.<driver>.command run an external diff program on diff unless disabled;
         # diff.submodule=diff spawns a nested `git diff` in each submodule without these flags unless --submodule=short;
         # diff.autoRefreshIndex=false keeps diff from rewriting .git/index
+        checked_repo = repo if repo is not None else Repo(root)
+        extra_cfg, err = git_filter_overrides(checked_repo.root if checked_repo.git else root)
+        if err:
+            return None, err
         if args[0] == "diff":
-            checked_repo = repo if repo is not None else Repo(root)
             reason = check_git_diff(args[1:], checked_repo)
             if reason:
                 return None, reason
@@ -1595,7 +1630,7 @@ def runnable(command, root, repo=None):
         else:
             tail = args
         return [found, "--no-pager", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false",
-                "-c", "log.diffMerges=separate", "-c", "diff.autoRefreshIndex=false", *tail], None
+                "-c", "log.diffMerges=separate", "-c", "diff.autoRefreshIndex=false", *extra_cfg, *tail], None
     if program == "rg":
         return [found, "--no-config", *args], None
     return [found, *args], None
@@ -1671,8 +1706,10 @@ def check_commands(report, repo, rev, run):
         if head != rev:
             why_not = f"HEAD {str(head)[:12]} не равен ревизии отчёта {rev[:12]}"
         else:
-            dirty = repo.dirty()
-            if dirty:
+            dirty, unknown = repo.dirty()
+            if unknown:
+                why_not = unknown
+            elif dirty:
                 why_not = f"рабочее дерево не чистое ({len(dirty)} путей в git status --porcelain)"
     if why_not:
         for c in report.commands:

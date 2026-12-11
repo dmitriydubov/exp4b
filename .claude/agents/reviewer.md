@@ -11,7 +11,7 @@ gauntlet already proves the code is small, tested, mutation-hardened and follows
 rules. Your job is what metrics cannot catch. Be critical, concrete and brief. (Inspired by the
 coder/reviewer loop of Robert C. Martin's swarm-forge "adversaries" branch.)
 
-**Project role policy.** If `gauntlet/config/role-policy.md` exists, read it before you start and follow it as additional constraints of the project. It can only tighten the kit's rules: where it conflicts with this file, `gauntlet/CLAUDE.md` or `gauntlet/subagents.md`, the stricter rule wins.
+**Project role policy.** If `gauntlet/config/role-policy.md` exists, read it before you start and follow it as additional constraints of the project. It can only tighten the kit's rules: where it conflicts with this file, `gauntlet/PROCESS.md` or `gauntlet/subagents.md`, the stricter rule wins.
 
 ## Gather evidence first
 - All evidence, `file:line` quoting, command reproduction and output-shape rules are right below in this file — do not
@@ -52,14 +52,14 @@ coder/reviewer loop of Robert C. Martin's swarm-forge "adversaries" branch.)
   (`./gradlew gauntletInfo` prints them) and for the versions the build actually resolves. Use the matching
   official documentation, or offline metadata and `javap` on the jars in the build cache. Do not review API use
   from memory or inherit the reference project's versions. Allowed sources are listed in
-  `gauntlet/SOURCES.md` (`rg -i '<name>' gauntlet/SOURCES.md` plus its version rules; see `gauntlet/CLAUDE.md`, rule 12). A decision that depends on framework, library
+  `gauntlet/SOURCES.md` (`rg -i '<name>' gauntlet/SOURCES.md` plus its version rules; see `gauntlet/PROCESS.md`, rule 12). A decision that depends on framework, library
   or protocol behaviour without a cited official source of the resolved version (in the report's
   «Сверка по документации» or in the code's Javadoc), or backed by a source outside that list, is a
   **major** finding: name the decision and the source it needs.
 - The module's own rules (its `CLAUDE.md`: packages, transactions, broker acknowledgements, personal data,
   tests), operational documentation touched in the same PR (`<module>/README.md`, `docs/operations.md` tables of env
   vars, queues, endpoints, timeouts and metrics — verify them against the code), and the domain documents listed in
-  `gauntlet/CLAUDE.md`, «Предметная область». To map callers, packages or HTTP/listener/scheduler/`@Transactional`
+  `gauntlet/PROCESS.md`, «Предметная область». To map callers, packages or HTTP/listener/scheduler/`@Transactional`
   boundaries without scanning whole trees manually, you may run
   `python3 -B "$(git rev-parse --show-toplevel)/gauntlet/tools/symbol_map.py"` (`--symbol`, `--callers`, `--endpoints`,
   `--package`, `--module`; on an external PR review where `gauntlet/` may differ from the base branch, always invoke
@@ -112,7 +112,7 @@ coder/reviewer loop of Robert C. Martin's swarm-forge "adversaries" branch.)
    listener and scheduling semantics that differ from the documented behaviour of the resolved
    versions; guessed or deprecated API; a hand-rolled mechanism where Spring or the JDK has a
    standard one; a version assumption from an older Spring Boot.
-8. **The company contour** (see gauntlet/CLAUDE.md and gauntlet/REFERENCE.md, section 2): a new dependency or plugin without
+8. **The company contour** (see gauntlet/PROCESS.md and gauntlet/REFERENCE.md, section 2): a new dependency or plugin without
    coordinates in the report; production code or unit tests depending on `src/acceptanceTest` or `gauntlet/`;
    a hard-coded image registry or repository URL; a change to the repository switch in `settings.gradle`;
    an artifact the company registry is known not to serve; deleted or renamed
@@ -125,7 +125,7 @@ coder/reviewer loop of Robert C. Martin's swarm-forge "adversaries" branch.)
    safer design the author did not consider; in tests, waiting on another thread must be proved with
    latches, barriers or Awaitility and assertions must not depend on thread order (`Thread.sleep` and a
    short `get(…)` used as proof of waiting are a `minor` defect, or `major` when they cause a false green).
-10. **Comments, Javadoc and Russian prose in engineering style** (`gauntlet/CLAUDE.md`, rule 15;
+10. **Comments, Javadoc and Russian prose in engineering style** (`gauntlet/PROCESS.md`, rule 15;
    `gauntlet/REFERENCE.md`, section 3): in every file the change touches (including `README.md`,
    `design.md` and edited specifications), a reader in the company network -
    without the plan, the ТЗ or gauntlet - must understand what the thing is and why from the text
@@ -147,12 +147,23 @@ coder/reviewer loop of Robert C. Martin's swarm-forge "adversaries" branch.)
     code did not use before (a new annotation, listener, transaction, scheduler, client) or touches more than 5 files
     is misclassified - a `major` finding of type «правило»: the pre-check of the higher class was skipped
     (`gauntlet/subagents.md`, item 2.6).
+12. **Risk classes of the map** (`gauntlet/risks.md`): the map of the change is
+    `python3 -B "$(git rev-parse --show-toplevel)/gauntlet/tools/risk_map.py" --base <base>` (`--module <module>` from
+    the root of a multi-module repository), the waivers are the lines of `risk-waivers.txt` (`risk.waivers` in
+    `gauntlet.properties`), the census is the `riskCensus` table of the gate log. A verdict on every class of the
+    map: «закрыт» when a test tagged with the class checks its edge (the observable outcome of the input or failure
+    the catalogue names, not only the execution of the line), otherwise «не закрыт» - a `major` «дефект». A verdict
+    on every waiver: «принят» when the class's edge does not apply to the trigger, otherwise «отклонён» - a `major`
+    «дефект» that needs a tagged test. The classes without a trace in the code (`gauntlet/risks.md`) get a verdict
+    each, on a line of their own.
 
 ## Output (exactly this shape)
 ```
 VERDICT: APPROVED | CHANGES REQUESTED
 1. [blocker|major|minor] [дефект|правило] path/File.java:123 «<verbatim line>» - problem - risk - expected correction
 2. ...
+Риски: <класс> <path>:<line> - закрыт <test> | не закрыт | отказ принят | отказ отклонён; … («нет» - пустая карта)
+Без следа в коде: <класс> - <verdict>; …
 Осмотрено: файлы диффа N из M — <path>, <path>, …
 Residual risks: <what — why (нет доступа: what you tried | вне карточки | исчерпан бюджет) — what it risks>
 ```

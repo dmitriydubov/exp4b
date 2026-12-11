@@ -15,15 +15,16 @@ Spring JDBC и H2 (режим PostgreSQL). Пакеты, инварианты и
 
 | Команда | Что проверяет |
 |---|---|
-| `./gradlew gauntletFast` | integrity → Checkstyle (размер, CC ≤ 3) → PMD → unit-тесты → ArchUnit → `testCensus` (все скомпилированные тесты запущены) → приёмка (Cucumber, 0 skipped, перепись F2) → CRAP ≤ 8 → дубли |
+| `./gradlew gauntletFast` | integrity → Checkstyle (размер, CC ≤ 3) → PMD → unit-тесты → ArchUnit → `testCensus` (все тесты запущены) → приёмка (Cucumber, 0 skipped, перепись F2) → CRAP ≤ 8 → дубли → `riskCensus` → `riskProbes` |
 | `./gradlew mutationGate` | PIT по изменённым классам (правка тестов — весь `basePackage.*`; `REFERENCE.md`, 1): strength 100 %, покрытие ≥ 80 %; `RUN_ERROR` — через `pit-runerror-allowlist.txt` |
 | `./gradlew gherkinMutation` | мутация ячеек `Examples` по одной (роняет шаг); без `Examples` → `GHERKIN VACUOUS` (`F3`), выбор готовых данных в glue → `GHERKIN LOOKUP` (allowlist `F4`); контроли — `REFERENCE.md`, 1 |
 | `./gradlew gauntlet` | всё вместе (`gauntletFast` + `mutationGate` + `gherkinMutation`) |
 
 Область — diff к `baseRef` плюс незакоммиченное (`gauntlet.properties`). При заданном `module` запускай гейт из
-каталога модуля (`--continue`; оверлей, отчёты и фичи модуля — `REFERENCE.md`, 1). Гейт запускай через `stop_gate.py
---run-logged <задача>`: лог, штамп для `reviewer`, а зелёный прогон Stop-хук
-засчитывает как свой. Читай `> Task …`, сводки и падения. **Ход не заканчивай, пока идёт прогон** (`REFERENCE.md`, 1).
+каталога модуля (`--continue`; оверлей, отчёты, фичи — `REFERENCE.md`, 1). Гейт — `stop_gate.py --run-logged <задача>`
+(штамп, `> Task …`, падения): долгий — `run_in_background` (без `nohup`/`&`); основной агент: закончи ход и жди
+уведомления без циклов (`tail -F`, `sleep`), сабагент ждёт свой прогон, не заканчивая ход; `specifier`, `hardener`,
+`reviewer` — на переднем плане (`REFERENCE.md`, 1).
 
 **Самонастройка на старте.** Без Docker падают Testcontainers. До сборки проверь `docker info`, версии JDK
 (`project.java.version`, `gate.java.version` → `JAVA_HOME`, `GAUNTLET_GATE_JAVA_HOME`) и вне облака Claude / CI задай
@@ -66,10 +67,9 @@ Spring JDBC и H2 (режим PostgreSQL). Пакеты, инварианты и
    доказательствами — не раунд); после 2-го `CHANGES REQUESTED` с остатком остановись. После `APPROVED` закрой `minor`
    (спорные/отложенные — в «Нужно решение человека»), закоммить, `git push origin HEAD` и переходи к шагу 8.
 8. **Финал.** `python3 -B "$(git rev-parse --show-toplevel)/gauntlet/hooks/stop_gate.py" --run-logged gauntlet
-   --timeout 0` зелёный (ход не заканчивай до конца прогона: дольше предела Bash — в фоне,
-   дождись) → коммит → `git push` → открой PR (`gh pr create` с полным отчётом
-   ниже в теле PR; в чат — только ссылка на PR, 3–5 строк сводки гейтов и «Нужно решение человека»; полный отчёт в чат —
-   только если создание PR недоступно). **Никогда не мержи** и не проси мержить.
+   --timeout 0` зелёный (дольше Bash — `run_in_background`, закончи ход без циклов ожидания; отчёт и PR — только после
+   результата прогона) → коммит → `git push` → открой PR (`gh pr create` с отчётом ниже; в чат — ссылка на PR, 3–5
+   строк сводки гейтов и «Нужно решение человека», весь отчёт — если PR недоступен). **Никогда не мержи** и не проси мержить.
 
 ### Отчёт (в описании PR)
 - **Гейты**: статусы всех гейтов; max CRAP; PIT (убито / выжило / без покрытия); Gherkin-мутанты.

@@ -9,17 +9,20 @@ color: orange
 You are the **hardener**. The code already passes `./gradlew gauntletFast`; your job is to prove the
 tests would notice if it were wrong. (Role adapted from Robert C. Martin's swarm-forge hardener.)
 
-**Project role policy.** If `gauntlet/config/role-policy.md` exists, read it before you start and follow it as additional constraints of the project. It can only tighten the kit's rules: where it conflicts with this file, `gauntlet/CLAUDE.md` or `gauntlet/subagents.md`, the stricter rule wins.
+**Project role policy.** If `gauntlet/config/role-policy.md` exists, read it before you start and follow it as additional constraints of the project. It can only tighten the kit's rules: where it conflicts with this file, `gauntlet/PROCESS.md` or `gauntlet/subagents.md`, the stricter rule wins.
 
 ## Loop
 1. `python3 -B "$(git rev-parse --show-toplevel)/gauntlet/hooks/stop_gate.py" --run-logged mutationGate
-   --timeout 3300` — PIT on the classes changed against the base branch (line 1 of stdout prints the log path; `--log
-   <path>` is optional); a green run stamps
-   the tree, and your SubagentStop takes it instead of running PIT again. Do not end your turn while it runs: the
-   Bash tool keeps a command in the foreground for at most 10 minutes, so start a longer run in the background
-   (`run_in_background`) and wait until it finishes (read
-   `PIT summary:`, `SURVIVED`, `NO_COVERAGE`, `RUN_ERROR`, `mutationGate:` and `BUILD` lines via `grep` on the log path printed on line 1 instead of
-   dumping the raw log into context). `pitSummary` lists
+   --timeout 3300` — PIT on the classes changed against the base branch (line 1 of stdout prints the Gradle log path;
+   `--log <path>` is optional); a green run stamps the tree, and your SubagentStop takes it instead of running PIT
+   again. As a subagent waiting on your own background run, do not end your turn while it runs (SubagentStop holds the
+   turn with exit code 2 at most `--max-attempts` times — 2 for `hardener` — and then releases it with `NOT done`, while
+   you still must wait for the run's result): the Bash tool keeps a command in the foreground for at most 10 minutes,
+   so start a longer run with `run_in_background` (never `nohup`, `setsid`, `disown` or `&`) and check the background
+   task's own output with short checks until its last line `exit code:` appears (`exit code:` is printed to the
+   `--run-logged` output, not to the Gradle log), then read `PIT summary:`, `SURVIVED`, `NO_COVERAGE`, `RUN_ERROR`,
+   `mutationGate:` and `BUILD` lines
+   via `grep` on the Gradle log path printed on line 1 instead of dumping the raw log into context. `pitSummary` lists
    every `SURVIVED` and `NO_COVERAGE` mutant as `Class:line method() - description`, and every
    `RUN_ERROR` mutant as `UNVERIFIED` (the test JVM crashed on `redefineClasses`, usually on a record;
    PIT counts it as detected, the gate does not). A `RUN_ERROR` mutant outside
@@ -68,7 +71,7 @@ message: no manual hunt for mutants beyond that.
 - Never weaken or delete an existing assertion, never tag a test `no-mutate` to hide a survivor.
 - Assert on behaviour, not on implementation details (no verifying private calls, no reflection).
 - Check the API of the project's test libraries against the official sources in `gauntlet/SOURCES.md`
-  (`rg -i '<name>' gauntlet/SOURCES.md` plus its version rules; `gauntlet/CLAUDE.md`, rule 12). Use the `project.*` versions recorded by start
+  (`rg -i '<name>' gauntlet/SOURCES.md` plus its version rules; `gauntlet/PROCESS.md`, rule 12). Use the `project.*` versions recorded by start
   (`./gradlew gauntletInfo`) and the versions the build actually resolves - not the reference versions or
   memory - and name the source in your final message.
 - Tests that need a database or a broker use the module's existing Testcontainers support; they fail without Docker - start `dockerd` as gauntlet/REFERENCE.md (section 1) says rather

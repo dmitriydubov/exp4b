@@ -64,14 +64,17 @@ BUILD_FILES = ["src", "gradle", "buildSrc", "build.gradle", "build.gradle.kts", 
                "gradle.properties"]
 PROPERTIES = "gauntlet/config/gauntlet.properties"
 DEFAULT_FEATURES = "src/acceptanceTest/resources/features"
-SPEC_DEPENDENT_TASKS = ["acceptanceTest", "acceptanceCheck"]
+# an uncommitted spec draft waits for the human: what runs the feature files waits with it (the risk census judges the
+# tagged scenarios too, so it waits as a whole)
+SPEC_DEPENDENT_TASKS = ["acceptanceTest", "acceptanceCheck", "riskAcceptanceTest", "riskCoverage", "riskCensus"]
 # "module" in gauntlet.properties: the Gradle build directories inside a monorepo, comma-separated
 # ("" = one build at the repository root). Gradle runs in each changed module; every path below is
 # relative to the repository root.
 MODULES = []
 WATCHED = list(BUILD_FILES) + ["gauntlet"]
 INPUT_KEYS = ["acceptance.inputs", "test.inputs"]   # files the tests read outside the source sets
-INPUTS = []          # those files, relative to the repository root: watched even when missing
+WAIVERS_KEY, WAIVERS_DEFAULT = "risk.waivers", "risk-waivers.txt"   # the waivers riskCensus reads (risks.gradle)
+INPUTS = []          # those files and the waivers, relative to the repository root: watched even when missing
 LOCK_WAIT_S = 1500
 REPORT_DIRS = ["build/test-results", "build/reports"]   # newer files here = the agent ran Gradle itself
 INTERESTING = re.compile(
@@ -80,7 +83,8 @@ INTERESTING = re.compile(
     r"\s+\S+#\S+ \w+Mutator\w*$|ACCEPTANCE (SKIPPED|F2|ERROR)|WARNING .*mutation sites|"
     r"\[ERROR\]|\[ant:checkstyle\]|> Task .*FAILED|.*\bFAILED$|Execution failed for task|"
     r".*[A-Za-z](Exception|Error)(:|\s|$)|.*expected:?\s|Caused by|Architecture Violation|Rule '|"
-    r"\s+at [a-z][\w.$]*\(\w+Test\.java:\d+\)|.*tests? completed, \d+ failed|gauntlet: |gauntlet scope: empty - )")
+    r"\s+at [a-z][\w.$]*\(\w+Test\.java:\d+\)|.*tests? completed, \d+ failed|gauntlet: |gauntlet scope: empty - |"
+    r"risk(?:Census|Probes): |\s+risk-[a-z]+(?:-[a-z]+)* \S)")
 NOISE = re.compile(r"^(Picked up (JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS)|"
                    r"> Task .*(UP-TO-DATE|NO-SOURCE|SKIPPED)$|\s*$)")
 CONTINUATION_MARGIN_S = 10 * 60   # added to the total run budget (modules * timeout): a slow Gradle run must not reset the counter
@@ -94,7 +98,8 @@ GATE_TASKS = {
     "gauntletQuick": ["gauntletScope", "integrityCheck", "checkstyleGate", "pmdGate", "test", "archTest",
                       "testCensus", "jacocoTestReport", "crapGate", "cpdReport", "dryGate"],
     "gauntletFast": ["gauntletScope", "integrityCheck", "checkstyleGate", "pmdGate", "test", "archTest", "testCensus",
-                     "acceptanceTest", "acceptanceCheck", "jacocoTestReport", "crapGate", "cpdReport", "dryGate"],
+                     "acceptanceTest", "acceptanceCheck", "jacocoTestReport", "crapGate", "cpdReport", "dryGate",
+                     "riskTest", "riskAcceptanceTest", "riskCoverage", "riskCensus", "riskProbes"],
     "mutationGate": ["gauntletScope", "pitest", "pitSummary"],
     "gherkinMutation": ["gauntletScope", "acceptanceTest", "gherkinMutants", "gherkinMutantsRun"],
     "gauntlet": ["gauntletFast", "mutationGate", "gherkinMutation"],
@@ -108,11 +113,13 @@ KIT_SKIP_LINE = re.compile(r"^gauntlet: (?:\S*:)?([^\s:]+) skipped by the kit - 
 # after apply, an onlyIf of its own, an empty input that skips, outputs that are up to date - and the skipped
 # integrityCheck cannot name the line that skipped it.
 MUST_EXECUTE = {"gauntletScope", "integrityCheck", "testCensus", "acceptanceCheck", "crapGate", "dryGate",
-                "gherkinMutants", "gherkinMutation"}
+                "riskCensus", "gherkinMutants", "gherkinMutation"}
 # Gates the kit itself skips when there is nothing to judge: SKIPPED counts as run only with the kit's own line
-KIT_SKIPS = {"checkstyleGate", "pmdGate", "cpdReport", "acceptanceTest", "pitest", "pitSummary", "gherkinMutantsRun"}
+KIT_SKIPS = {"checkstyleGate", "pmdGate", "cpdReport", "acceptanceTest", "riskTest", "riskAcceptanceTest", "riskCoverage",
+             "riskProbes", "pitest", "pitSummary", "gherkinMutantsRun"}
 JUDGEMENT_GATES = {"integrityCheck", "checkstyleGate", "pmdGate", "test", "archTest", "testCensus",
-                   "acceptanceTest", "acceptanceCheck", "crapGate", "dryGate", "pitest", "pitSummary",
+                   "acceptanceTest", "acceptanceCheck", "crapGate", "dryGate", "riskTest", "riskAcceptanceTest",
+                   "riskCensus", "riskProbes", "pitest", "pitSummary",
                    "gherkinMutants", "gherkinMutantsRun", "gherkinMutation"}
 INFRA_ERROR_LINE = re.compile(
     r"(?:Could not resolve all (?:files|dependencies|artifacts|task dependencies) for configuration|"
@@ -237,7 +244,7 @@ def gate(opts, event, state, session):
         # commit of the session (nothing changed -> the agent stops unchecked). Everything since the branch left the
         # base counts instead; with no merge base, everything in the tree does
         start = {"head": fallback_baseline(), "tree": None}
-        write(start_file, json.dumps(start))
+        try_write(start_file, json.dumps(start))
     tree = tree_fingerprint()
     if tree == start.get("tree"):
         return 0  # nothing changed in this session
@@ -248,8 +255,9 @@ def gate(opts, event, state, session):
     changed = {p for p in changed if baseline.get(p) != file_hash(p)}
     if not changed:
         return 0
+    daily = event.get("profile") == "daily"
     features = features_dirs()
-    pending = specs_pending_approval(features)
+    pending = False if daily else specs_pending_approval(features)
     if pending and all(any(("/" + p).startswith("/" + f + "/") for f in features) for p in changed):
         return 0  # only an uncommitted spec draft changed: it waits for the human's approval, not for the gauntlet
     affected = affected_modules(changed)
@@ -258,6 +266,15 @@ def gate(opts, event, state, session):
     excluded = SPEC_DEPENDENT_TASKS if pending else []
     key = session + "-" + safe(event.get("agent_id") or "main")
     fingerprint = hashlib.sha256((opts.task + ("|pending" if pending else "") + "|".join(affected) + tree).encode()).hexdigest()
+    is_agy = bool(event.get("agy") or event.get("vendor") == "agy")
+    is_subagent = event.get("hook_event_name") == "SubagentStop"
+    raw_sid = event.get("session_id")
+    req_sid = raw_sid if isinstance(raw_sid, str) and raw_sid.strip() else ""
+    live_desc = live_logged_run_desc(state, affected, opts.task, None if (is_agy or is_subagent) else req_sid)
+    if live_desc is not None:
+        live_rc = handle_live_logged_run(opts, event, state, key, affected, tree, live_desc)
+        if live_rc is not None:
+            return live_rc
     green_file = os.path.join(state, "last-green-" + safe(opts.task))
     # The last-stop mark (code tree without the spec | pending/approved | ok/red) remembers the state in
     # which this agent was last allowed to stop. Same code since then = this turn changed only an uncommitted
@@ -265,31 +282,31 @@ def gate(opts, event, state, session):
     # (not pending), any unverified tree - including a spec committed in a single turn - must run the gate;
     # the last stop released a RED result - remind the agent, and re-run when it ran Gradle itself since
     # (newer test reports) unless a spec draft is waiting for the human, whose question goes first.
-    code_tree = tree_fingerprint(exclude=features)
+    code_tree = tree if daily else tree_fingerprint(exclude=features)
     state_tag = "pending" if pending else "approved"
     stop_mark = os.path.join(state, key + ".last-stop")
     last = read(stop_mark).split("|")
     if len(last) == 3 and last[0] == code_tree and not (last[1] == "pending" and not pending):
         if last[2] == "ok" and (pending or read(green_file) == fingerprint):
-            write(stop_mark, f"{code_tree}|{state_tag}|ok")
+            try_write(stop_mark, f"{code_tree}|{state_tag}|ok")
             return 0
         if last[2] == "red" and (pending or not newer_than(mtime(stop_mark), REPORT_DIRS)):
-            write(stop_mark, f"{code_tree}|{state_tag}|red")
+            try_write(stop_mark, f"{code_tree}|{state_tag}|red")
             print(json.dumps({"systemMessage":
                               f"[gauntlet] reminder: {opts.task} was still RED when you were last allowed to stop and the "
                               f"code has not changed since. The work is NOT done - say so in your report."}))
             return 0
     if read(green_file) == fingerprint:
-        write(stop_mark, f"{code_tree}|{state_tag}|ok")
+        try_write(stop_mark, f"{code_tree}|{state_tag}|ok")
         return 0
     attempts_file = os.path.join(state, key + ".attempts")
     red_file = os.path.join(state, "last-red-" + safe(opts.task))
-    note = (" Acceptance tests were left out: the changed feature files wait for the human's approval "
-            "in the chat (commit them only after the human said yes).") if pending else ""
+    note = (" Acceptance tests were left out, and the risk census with them: the changed feature files wait for the "
+            "human's approval in the chat (commit them only after the human said yes).") if pending else ""
     if logged_green(state, opts.task, affected):
         # the agent's own green --run-logged on exactly this content: the same as a green run of the gate
-        write(green_file, fingerprint)
-        write(stop_mark, f"{code_tree}|{state_tag}|ok")
+        try_write(green_file, fingerprint)
+        try_write(stop_mark, f"{code_tree}|{state_tag}|ok")
         remove(attempts_file)
         remove(red_file)
         if pending:
@@ -307,18 +324,21 @@ def gate(opts, event, state, session):
         code, output = run_all(affected, opts.task, excluded, opts.timeout)
     log_path = ", ".join(logs)
     if code == 0:
-        write(green_file, fingerprint)
-        write(stop_mark, f"{code_tree}|{state_tag}|ok")
+        try_write(green_file, fingerprint)
+        try_write(stop_mark, f"{code_tree}|{state_tag}|ok")
         remove(attempts_file)
         remove(red_file)
         if pending:
             print(json.dumps({"systemMessage": f"[gauntlet] {opts.task} is green.{note}"}))
         return 0
-    write(red_file, fingerprint)
-    attempts = next_attempt(attempts_file, event, opts.timeout, len(affected))
+    try_write(red_file, fingerprint)
+    try:
+        attempts = next_attempt(attempts_file, event, opts.timeout, len(affected))
+    except OSError:
+        attempts = opts.max_attempts + 1
     if attempts > opts.max_attempts:
         remove(attempts_file)
-        write(stop_mark, f"{code_tree}|{state_tag}|red")
+        try_write(stop_mark, f"{code_tree}|{state_tag}|red")
         print(json.dumps({"systemMessage":
                           f"[gauntlet] {opts.task} is still RED after {opts.max_attempts} attempts - stopping anyway. "
                           f"The work is NOT done: say so in your report, with the causes; see {log_path}.{note}"}))
@@ -333,6 +353,221 @@ def gate(opts, event, state, session):
     sys.stderr.write(
         f"[gauntlet] ./gradlew {opts.task} is RED (attempt {attempts}/{opts.max_attempts}){cause}{note}"
         f"\n\n{summarize(output)}\n\nFull log: {log_path}\n")
+    return 2
+
+
+MAX_LIVE_RELEASES = 3
+LIVE_LOCK_RETRY_S = 2.0
+
+
+def flock_within(fd, operation, deadline=None):
+    """flock without waiting, tried again while the file is busy (EAGAIN, EWOULDBLOCK) for at most LIVE_LOCK_RETRY_S
+    seconds - or, with `deadline` (a value of time.monotonic()), until then: the caller has one time for several
+    files. None when the lock is held, else why it is not: a holder that stays ("busy after 2s"), or an error that
+    is no busy file - waiting for that one would only lose the time. The pause between two tries grows from 1 ms to
+    20 ms: a holder that goes at once (another probe, another Stop of the session) costs a millisecond."""
+    if deadline is None:
+        deadline = time.monotonic() + LIVE_LOCK_RETRY_S
+    pause = 0.001
+    while True:
+        try:
+            fcntl.flock(fd, operation | fcntl.LOCK_NB)
+            return None
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, getattr(errno, "EWOULDBLOCK", errno.EAGAIN)):
+                return e.strerror or str(e)
+            if time.monotonic() >= deadline:
+                return f"busy after {LIVE_LOCK_RETRY_S:g}s"
+            time.sleep(pause)
+            pause = min(pause * 2, 0.02)
+
+
+def live_releases_file(state, key):
+    """The count of the releases a session's main agent got while its --run-logged was alive, kept by session key:
+    {"tree", "count"} - the tree the count is for. Another tree starts the count with 1; nothing else does: a green
+    result of any kind leaves it, and so does the end of a run. A file of an earlier revision, which kept more fields
+    beside the two, reads as the count of its tree."""
+    return os.path.join(state, key + ".live-releases")
+
+
+@contextlib.contextmanager
+def live_releases_lock(state, key):
+    """The lock of one session key (flock on <key>.live-releases.lock): the count is read, checked against the limit
+    and raised only under it, so Stop events of one session that overlap get 1, 2, 3 and then the former path - not
+    the same number each. It is taken without waiting and tried again for at most LIVE_LOCK_RETRY_S: a holder from
+    outside must not hang the hook. Yields False when the lock cannot be had, and stderr says why: the caller then
+    releases nothing."""
+    fd, why = None, "no flock on this platform"
+    if fcntl is not None:
+        try:
+            fd = os.open(live_releases_file(state, key) + ".lock",
+                         os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+            why = flock_within(fd, fcntl.LOCK_EX) if stat.S_ISREG(os.fstat(fd).st_mode) else "not a regular file"
+        except OSError as e:
+            why = e.strerror or str(e)
+    if why is not None:
+        sys.stderr.write(f"gauntlet: no lock on the count of live releases ({live_releases_file(state, key)}.lock: "
+                         f"{why}): the count stays as it is\n")
+    try:
+        yield why is None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def read_live_releases(rel_file):
+    """The count as the gate wrote it, or None: no file, or not what the gate writes."""
+    try:
+        stored = json.loads(read(rel_file))
+    except ValueError:
+        return None
+    count = stored.get("count") if isinstance(stored, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or not isinstance(stored.get("tree"), str):
+        return None
+    return stored
+
+
+def pid_alive(pid):
+    """True when a process with this pid exists (one of another user too: PermissionError). The pid comes from the
+    turn mark, a file: a number that fits no pid (OverflowError, ValueError of os.kill) is no process."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, OverflowError, ValueError):
+        return False
+
+
+def _probe_module_live(dfd, state, module, busy, deadline=None):
+    """True when a --run-logged holds the liveness file of the module. The probe first takes the module's .probe file:
+    two probes at once would each take the other's exclusive try at .live for a run. That lock is asked for without
+    waiting and tried again for at most LIVE_LOCK_RETRY_S, or until `deadline` (flock_within): any process may hold
+    the file, and a probe that waited for it kept Stop and SubagentStop from answering. A .probe that cannot be
+    opened, is no regular file or stays with its holder gives no answer - False, .live is not tried, stderr says why
+    -, and the gate goes on as it does without a live run."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    pfd, lfd = None, None
+    probe_name = os.path.basename(live_probe_lock_file(state, module))
+    try:
+        try:
+            try:
+                pfd = os.open(probe_name, os.O_RDWR | os.O_CREAT | nofollow | nonblock, 0o600, dir_fd=dfd)
+            except OSError:
+                pfd = os.open(probe_name, os.O_RDONLY | nofollow | nonblock, dir_fd=dfd)
+            os.set_inheritable(pfd, False)
+            why = (flock_within(pfd, fcntl.LOCK_EX, deadline) if stat.S_ISREG(os.fstat(pfd).st_mode)
+                   else "not a regular file")
+        except OSError as e:
+            why = e.strerror or str(e)
+        if why is not None:
+            sys.stderr.write(f"gauntlet: no lock on {live_probe_lock_file(state, module)} ({why}): a live "
+                             f"--run-logged of this build is not looked for\n")
+            return False
+        lfd = os.open(os.path.basename(live_run_lock_file(state, module)), os.O_RDONLY | nofollow | nonblock, dir_fd=dfd)
+        if not stat.S_ISREG(os.fstat(lfd).st_mode):
+            return False
+        fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lfd, fcntl.LOCK_UN)
+        return False
+    except OSError as e:
+        return lfd is not None and e.errno in busy
+    finally:
+        if lfd is not None:
+            os.close(lfd)
+        if pfd is not None:
+            os.close(pfd)
+
+
+def live_logged_run_desc(state, modules, gate_task="gauntletFast", require_session=None):
+    """Describe the first `module` with a live, related (and, when required, session-matched) --run-logged, or None.
+    The look at all the modules has one LIVE_LOCK_RETRY_S, not one for each: a holder of their .probe files from
+    outside delays the hook by that time, however many builds the change touched. When the time is out the modules
+    that are left are not looked at - None, the gate goes on as it does without a live run -, and stderr names them."""
+    if not state or fcntl is None or not modules:
+        return None
+    related = set(covering_tasks(gate_task)) | set(covered_tasks(gate_task))
+    try:
+        dfd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        busy = (errno.EACCES, errno.EAGAIN, getattr(errno, "EWOULDBLOCK", errno.EAGAIN))
+        deadline = time.monotonic() + LIVE_LOCK_RETRY_S
+        for i, module in enumerate(modules):
+            if time.monotonic() >= deadline:
+                sys.stderr.write(f"gauntlet: the {LIVE_LOCK_RETRY_S:g}s to look for a live --run-logged are out: "
+                                 f"not looked for in {', '.join(modules[i:])}\n")
+                break
+            if not _probe_module_live(dfd, state, module, busy, deadline):
+                continue
+            try:
+                raw = read_regular_no_follow(dfd, os.path.basename(stamp_turn_file(state, module)))
+                info = json.loads(raw.decode("utf-8", "replace"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(info, dict):
+                continue
+            pid, task, started = info.get("pid"), info.get("task"), info.get("started")
+            if not (pid_alive(pid) and isinstance(task, str) and task in related
+                    and isinstance(started, str) and re.fullmatch(r"\d{2}:\d{2}", started)):
+                continue
+            if require_session is not None:
+                turn_session = info.get("session")
+                if not (isinstance(turn_session, str) and turn_session.strip()
+                        and require_session and turn_session == require_session):
+                    continue
+            return f"your --run-logged {task} (pid {pid}, started {started})"
+    finally:
+        os.close(dfd)
+    return None
+
+
+def handle_live_logged_run(opts, event, state, key, affected, tree, live_desc):
+    """Release Claude Code's main Stop (<=3/tree) without touching last-green/last-stop/last-red; hold SubagentStop/agy."""
+    is_agy = bool(event.get("agy") or event.get("vendor") == "agy")
+    is_subagent = event.get("hook_event_name") == "SubagentStop"
+    if not is_agy and not is_subagent:
+        rel_file = live_releases_file(state, key)
+        with live_releases_lock(state, key) as locked:
+            if not locked:
+                return None
+            stored = read_live_releases(rel_file)
+            count = (stored["count"] if stored is not None and stored["tree"] == tree else 0) + 1
+            if count > MAX_LIVE_RELEASES:
+                return None
+            try:
+                write(rel_file, json.dumps({"tree": tree, "count": count}))
+            except OSError:
+                return None
+        print(json.dumps({"systemMessage":
+                          f"[gauntlet] {live_desc} is still running (release {count}/{MAX_LIVE_RELEASES} on this tree; "
+                          f"after {MAX_LIVE_RELEASES} releases the gate checks the tree as usual: a green result of this "
+                          f"tree counts, otherwise the gate runs Gradle itself): its result is not checked yet. "
+                          f"You will be re-invoked when it ends; do not report the work as done before that"}))
+        return 0
+    attempts_file = os.path.join(state, key + ".attempts")
+    try:
+        attempts = next_attempt(attempts_file, event, opts.timeout, len(affected))
+    except OSError:
+        return None
+    if attempts > opts.max_attempts:
+        remove(attempts_file)
+        print(json.dumps({"systemMessage":
+                          f"[gauntlet] {live_desc} is still running after {opts.max_attempts} attempts - stopping "
+                          f"anyway: its result is not checked yet. Wait for the run to finish; the work is NOT done - "
+                          f"say so in your report."}))
+        return 0
+    if is_agy:
+        sys.stderr.write(f"[gauntlet] {live_desc} is still running: wait for it with manage_task (status) "
+                         f"before you end the turn (attempt {attempts}/{opts.max_attempts}).\n")
+    else:
+        sys.stderr.write(f"[gauntlet] {live_desc} is still running: its result is not checked yet "
+                         f"(attempt {attempts}/{opts.max_attempts}). Do not end your turn while it runs: "
+                         f"wait for the background run to print `exit code:` in its output.\n")
     return 2
 
 
@@ -870,8 +1105,7 @@ def resolve_cli_context(module_arg=None):
 def module_watched(module):
     props = module_properties(module) if MODULES else properties()
     paths = [under(module, p) for p in BUILD_FILES] + ["gauntlet"]
-    inputs = [under(module, p) for p in test_inputs(props)]
-    return existing(paths) + inputs
+    return existing(paths) + build_inputs(module, props)
 
 
 def module_files(module):
@@ -1296,40 +1530,39 @@ def run_logged(task, log_arg, module_arg=None, timeout=1700):
         timeout = None if timeout == 0 else timeout          # --timeout 0: no limit
         state = state_dir()
         own = logged_green_file(state, task, module) if state else None
-        turn, held = set_aside_stamps(state, task, module) if state else (None, {})
-        sys.stdout.write(log_abs + "\n")
-        sys.stdout.flush()
-        started = clock_ns()
-        tree_before, linked_inside = module_tree_state(module)
-        environment = gradle_environment(module)
-        code, _, output = run_gradle_fast(task, (), timeout, module, custom_log=log_abs, write_stamp=False,
-                                          logged_run=True, log_dir_fd=log_dir_fd)
-        if code == 2 and f"gauntlet: cannot write the log {log_abs}:" in output:
-            if state:
-                end_turn(state, module, turn)
-            sys.stdout.write("\n".join(logged_summary_lines(output, 2)) + "\n")
-            sys.stdout.flush()
-            return 2
-        tree_after, still_inside = module_tree_state(module)
-        stampable = linked_inside and still_inside and touched_since(module, started) is None
-        try:
-            payload = record_gate_stamp(log_abs, task, repo_common, module, code, output, tree_before, tree_after,
-                                        stampable, log_dir_fd=log_dir_fd, raise_on_error=True)
-        except OSError as e:
-            sys.stderr.write(f"gauntlet: cannot write the stamp {sp_abs}: {e}. The run does not count\n")
-            if state:
-                end_turn(state, module, turn)
-            sys.stdout.write("\n".join(logged_summary_lines(output, 2)) + "\n")
-            sys.stdout.flush()
-            return 2
-        if payload and own and environment == gradle_environment(module):
-            settle_stamps(state, module, turn, held, own, dict(payload, environment=environment))
-        elif state:
-            end_turn(state, module, turn)
-        ret = 0 if code == 0 else (code if code > 0 else 1)
-        sys.stdout.write("\n".join(logged_summary_lines(output, ret)) + "\n")
-        sys.stdout.flush()
-        return ret
+        with hold_live_run(state, module):
+            turn, held = set_aside_stamps(state, task, module) if state else (None, {})
+            try:
+                sys.stdout.write(log_abs + "\n")
+                sys.stdout.flush()
+                started = clock_ns()
+                tree_before, linked_inside = module_tree_state(module)
+                environment = gradle_environment(module)
+                code, _, output = run_gradle_fast(task, (), timeout, module, custom_log=log_abs, write_stamp=False,
+                                                  logged_run=True, log_dir_fd=log_dir_fd)
+                if code == 2 and f"gauntlet: cannot write the log {log_abs}:" in output:
+                    sys.stdout.write("\n".join(logged_summary_lines(output, 2)) + "\n")
+                    sys.stdout.flush()
+                    return 2
+                tree_after, still_inside = module_tree_state(module)
+                stampable = linked_inside and still_inside and touched_since(module, started) is None
+                try:
+                    payload = record_gate_stamp(log_abs, task, repo_common, module, code, output, tree_before, tree_after,
+                                                stampable, log_dir_fd=log_dir_fd, raise_on_error=True)
+                except OSError as e:
+                    sys.stderr.write(f"gauntlet: cannot write the stamp {sp_abs}: {e}. The run does not count\n")
+                    sys.stdout.write("\n".join(logged_summary_lines(output, 2)) + "\n")
+                    sys.stdout.flush()
+                    return 2
+                if payload and own and environment == gradle_environment(module):
+                    settle_stamps(state, module, turn, held, own, dict(payload, environment=environment))
+                ret = 0 if code == 0 else (code if code > 0 else 1)
+                sys.stdout.write("\n".join(logged_summary_lines(output, ret)) + "\n")
+                sys.stdout.flush()
+                return ret
+            finally:
+                if state:
+                    end_turn(state, module, turn)
     finally:
         os.close(log_dir_fd)
 
@@ -1337,6 +1570,58 @@ def run_logged(task, log_arg, module_arg=None, timeout=1700):
 def stamp_turn_file(state, module):
     """The mark of the --run-logged run that took the stamps of this build aside last: only that run puts them back."""
     return os.path.join(state, f"logged-run-{safe(module)}-{hashlib.sha256(module.encode()).hexdigest()[:8]}.turn")
+
+
+def live_run_lock_file(state, module):
+    """The liveness lock file held with LOCK_SH while --run-logged runs for `module` in this worktree."""
+    return os.path.join(state, f"logged-run-{safe(module)}-{hashlib.sha256(module.encode()).hexdigest()[:8]}.live")
+
+
+def live_probe_lock_file(state, module):
+    """The lock serialising liveness probes for `module` so concurrent probes never mistake each other for a run."""
+    return os.path.join(state, f"logged-run-{safe(module)}-{hashlib.sha256(module.encode()).hexdigest()[:8]}.probe")
+
+
+@contextlib.contextmanager
+def hold_live_run(state, module):
+    """Hold LOCK_SH on the module's liveness file while --run-logged works; never inherited by Gradle. Where the
+    lock cannot be had - the file does not open (a link, a directory, a state directory that cannot be written), it
+    is no regular file, it stays busy, flock fails - the run goes on without it, and stderr says why."""
+    dfd, lfd, why = None, None, None
+    if state and fcntl is not None:
+        nofollow, nonblock = getattr(os, "O_NOFOLLOW", 0), getattr(os, "O_NONBLOCK", 0)
+        try:
+            dfd = os.open(state, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+            try:
+                pfd = os.open(os.path.basename(live_probe_lock_file(state, module)),
+                              os.O_RDWR | os.O_CREAT | nofollow | nonblock, 0o600, dir_fd=dfd)
+                os.close(pfd)
+            except OSError:
+                pass
+            lfd = os.open(os.path.basename(live_run_lock_file(state, module)),
+                          os.O_RDWR | os.O_CREAT | nofollow | nonblock, 0o600, dir_fd=dfd)
+            if not stat.S_ISREG(os.fstat(lfd).st_mode):
+                raise OSError("not a regular file")
+            os.set_inheritable(lfd, False)
+            # tried again only while the file is busy (EAGAIN, EWOULDBLOCK: a probe holds it for a moment); EACCES
+            # or any other error will not pass by waiting
+            why = flock_within(lfd, fcntl.LOCK_SH)
+        except OSError as e:
+            why = e.strerror or str(e)
+        finally:
+            if dfd is not None:
+                os.close(dfd)
+        if why is not None:
+            if lfd is not None:
+                os.close(lfd)
+                lfd = None
+            sys.stderr.write(f"gauntlet: no lock on {live_run_lock_file(state, module)} ({why}); running "
+                             f"--run-logged without liveness lock\n")
+    try:
+        yield
+    finally:
+        if lfd is not None:
+            os.close(lfd)
 
 
 @contextlib.contextmanager
@@ -1373,7 +1658,12 @@ def set_aside_stamps(state, task, module):
             if text:
                 held[path] = text
             remove(path)
-        turn = f"{os.getpid()}-{time.time_ns()}-{os.urandom(4).hex()}" if locked else None
+        run_session = os.environ.get("GAUNTLET_SESSION_ID", "")
+        turn_doc = {"pid": os.getpid(), "task": task, "started": time.strftime("%H:%M", time.localtime()),
+                    "ns": time.time_ns(), "nonce": os.urandom(4).hex()}
+        if run_session.strip() and not any(c in run_session for c in "\r\n\0"):
+            turn_doc["session"] = run_session
+        turn = json.dumps(turn_doc) if locked else None
         try:
             if turn:
                 write(stamp_turn_file(state, module), turn)
@@ -1410,7 +1700,6 @@ def settle_stamps(state, module, turn, held, own, fresh):
                     write(path, text)
                 except OSError:
                     pass
-        remove(stamp_turn_file(state, module))
 
 
 def end_turn(state, module, turn):
@@ -1883,6 +2172,33 @@ def test_inputs(props):
     return list(dict.fromkeys(p for p in entries if not p.startswith("/") and ".." not in p.split("/")))
 
 
+def module_features_dir(module, props):
+    """Configured acceptance.features directory of one build relative to the repository root (build root '.' and
+    outside-repo ignored; gauntlet.gradle rejects them as configuration errors)."""
+    value = props.get("acceptance.features", "").strip() or DEFAULT_FEATURES
+    path = os.path.normpath(os.path.join(module, value)).replace(os.sep, "/").strip("/")
+    if not path or path == "." or path == module or os.path.isabs(path) or path == ".." or path.startswith("../"):
+        return None
+    return path
+
+
+def build_inputs(module, props):
+    """What the gate of one build reads outside its watched paths, relative to the repository root: the files its tests
+    read (INPUT_KEYS), the waivers file of riskCensus, and the configured acceptance.features directory (which may live
+    outside src/). A change to one, its creation or its removal, is a code change. The waivers file is risk.waivers of
+    the build's settings, relative to the build as risks.gradle reads it (risk-waivers.txt when unset); a path outside
+    the repository is no input here."""
+    inputs = [under(module, p) for p in test_inputs(props)]
+    waivers = os.path.normpath(os.path.join(module, props.get(WAIVERS_KEY, "").strip() or WAIVERS_DEFAULT))
+    waivers = waivers.replace(os.sep, "/")
+    if not os.path.isabs(waivers) and waivers != ".." and not waivers.startswith("../"):
+        inputs.append(waivers)
+    fdir = module_features_dir(module, props)
+    if fdir:
+        inputs.append(fdir)
+    return list(dict.fromkeys(inputs))
+
+
 def module_dirs(value):
     """The module list as CI reads it: comma-separated, every entry stripped of blanks and slashes and read as a
     path - ./core, core/. and core/ are core, . and ./ the build at the repository root. Git names a changed
@@ -1907,9 +2223,9 @@ def configure_module():
     if MODULES:
         WATCHED = [under(m, p) for m in MODULES for p in BUILD_FILES] + ["gauntlet"]
         REPORT_DIRS = [under(m, p) for m in MODULES for p in REPORT_DIRS]
-        INPUTS = [under(m, p) for m in MODULES for p in test_inputs(module_properties(m))]
+        INPUTS = list(dict.fromkeys(p for m in MODULES for p in build_inputs(m, module_properties(m))))
     else:
-        INPUTS = test_inputs(properties())
+        INPUTS = build_inputs(".", properties())
 
 
 def watched():
@@ -1925,7 +2241,11 @@ def affected_modules(changed):
     if not MODULES:
         return ["."]
     touched, shared = set(), False
+    inputs = {m: build_inputs(m, module_properties(m)) for m in MODULES}
     for p in changed:
+        # a build input outside the module's directory (risk.waivers=../risk-waivers.txt or acceptance.features=../specs)
+        # touches the builds that read it
+        touched.update(m for m in MODULES if any(p == inp or p.startswith(inp + "/") for inp in inputs[m]))
         # Longest (most specific) prefix wins: with module=core,core/adapter a change inside core/adapter
         # belongs to the nested build, not the parent core - the first match depended on module order.
         # A root build listed beside modules ('.') owns what no module owns, except the gauntlet's own files.
@@ -1945,19 +2265,23 @@ def affected_modules(changed):
 
 
 def features_dirs():
-    # as gauntlet.gradle reads it: an empty value is the default, "./src/.../features/" is "src/.../features"
-    value = properties().get("acceptance.features", "").strip() or DEFAULT_FEATURES
-    rel = os.path.normpath(value).replace(os.sep, "/").strip("/")
-    return [under(m, rel) for m in MODULES] if MODULES else [rel]
+    # as gauntlet.gradle reads it: an empty value is the default, and "./src/.../features/" is "src/.../features"
+    builds = MODULES if MODULES else ["."]
+    specs = []
+    for m in builds:
+        fdir = module_features_dir(m, module_properties(m))
+        if fdir:
+            specs.append(fdir)
+    return list(dict.fromkeys(specs))
 
 
 def specs_pending_approval(features):
     """Feature files that are changed but not committed wait for the human's 'yes' in the chat.
     Once committed on the branch they are the approved specification (and the guard freezes them)."""
-    dirs = [f for f in features if os.path.isdir(f)]
-    if not dirs:
+    specs = [f for f in features if os.path.isdir(f)]
+    if not specs:
         return False
-    status = git_bytes("status", "--porcelain", "--untracked-files=all", "--", *dirs)
+    status = git_bytes("status", "--porcelain", "--untracked-files=all", "--", *specs)
     return bool(status.strip())
 
 
@@ -2045,6 +2369,13 @@ def read(path):
 def write(path, text):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def try_write(path, text):
+    try:
+        write(path, text)
+    except OSError:
+        pass
 
 
 def remove(path):
