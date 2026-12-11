@@ -16,8 +16,12 @@ public final class SubscriptionPolicy {
         return cycle == BillingCycle.MONTHLY ? periodStart.plusMonths(1) : periodStart.plusYears(1);
     }
 
+    public static LocalDate utcDate(Instant timestamp) {
+        return timestamp.atOffset(ZoneOffset.UTC).toLocalDate();
+    }
+
     public static boolean isWithinPeriod(Instant timestamp, LocalDate periodStart, LocalDate periodEnd) {
-        LocalDate day = timestamp.atOffset(ZoneOffset.UTC).toLocalDate();
+        LocalDate day = utcDate(timestamp);
         return !day.isBefore(periodStart) && day.isBefore(periodEnd);
     }
 
@@ -63,6 +67,20 @@ public final class SubscriptionPolicy {
                 current.status(),
                 nextStart,
                 nextEnd,
+                current.createdAt(),
+                current.version() + 1L
+        );
+    }
+
+    public static Subscription withPlanAndSeats(Subscription current, String planCode, int seats) {
+        return new Subscription(
+                current.id(),
+                current.accountId(),
+                planCode,
+                seats,
+                current.status(),
+                current.periodStart(),
+                current.periodEnd(),
                 current.createdAt(),
                 current.version() + 1L
         );

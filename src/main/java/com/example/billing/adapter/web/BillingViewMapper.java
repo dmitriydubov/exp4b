@@ -40,6 +40,7 @@ public final class BillingViewMapper {
                 invoice.periodEnd().toString(),
                 lines,
                 invoice.subtotal().toString(),
+                invoice.creditApplied().toString(),
                 invoice.total().toString(),
                 invoice.status().name(),
                 invoice.issuedAt().toString(),

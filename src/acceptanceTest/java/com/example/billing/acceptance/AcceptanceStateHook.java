@@ -16,6 +16,8 @@ public class AcceptanceStateHook {
 
     @Before
     public void cleanDatabase() {
+        jdbc.sql("DELETE FROM plan_changes").update();
+        jdbc.sql("DELETE FROM credit_entries").update();
         jdbc.sql("DELETE FROM invoice_lines").update();
         jdbc.sql("DELETE FROM invoices").update();
         jdbc.sql("DELETE FROM usage_records").update();

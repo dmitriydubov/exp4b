@@ -11,6 +11,7 @@ public final class Money implements Comparable<Money> {
 
     private static final int SCALE = 2;
     public static final Money ZERO = new Money(BigDecimal.ZERO.setScale(SCALE, RoundingMode.HALF_EVEN));
+    public static final Money MAX_VALUE = new Money(new BigDecimal("999999999999.99"));
 
     private final BigDecimal amount;
 
@@ -53,6 +54,14 @@ public final class Money implements Comparable<Money> {
     public Money multiply(long factor) {
         BigDecimal product = amount.multiply(BigDecimal.valueOf(factor));
         return new Money(product.setScale(SCALE, RoundingMode.HALF_EVEN));
+    }
+
+    public Money min(Money other) {
+        return new Money(amount.min(other.amount));
+    }
+
+    public boolean isZero() {
+        return amount.signum() == 0;
     }
 
     public boolean isNegative() {

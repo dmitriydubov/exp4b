@@ -2,6 +2,9 @@ package com.example.billing.adapter.web;
 
 import com.example.billing.adapter.web.ApiViews.ErrorView;
 import com.example.billing.application.BillingException;
+import org.springframework.dao.ConcurrencyFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -28,6 +31,12 @@ public class ApiExceptionHandler {
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ErrorView> handleMissingParam(MissingServletRequestParameterException ex) {
         return ResponseEntity.badRequest().body(new ErrorView("VALIDATION", ex.getParameterName()));
+    }
+
+    @ExceptionHandler({ConcurrencyFailureException.class, QueryTimeoutException.class})
+    public ResponseEntity<ErrorView> handleTransientDataAccess(TransientDataAccessException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ErrorView("CONCURRENT_MODIFICATION", "transaction"));
     }
 
     private static HttpStatus mapStatus(BillingException.Kind kind) {

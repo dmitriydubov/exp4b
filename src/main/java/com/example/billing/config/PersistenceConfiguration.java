@@ -2,12 +2,14 @@ package com.example.billing.config;
 
 import com.example.billing.adapter.persistence.JdbcAccountRepository;
 import com.example.billing.adapter.persistence.JdbcAuditEventRepository;
+import com.example.billing.adapter.persistence.JdbcCreditEntryRepository;
 import com.example.billing.adapter.persistence.JdbcInvoiceRepository;
 import com.example.billing.adapter.persistence.JdbcPlanRepository;
 import com.example.billing.adapter.persistence.JdbcSubscriptionRepository;
 import com.example.billing.adapter.persistence.JdbcUsageRepository;
 import com.example.billing.application.AccountRepository;
 import com.example.billing.application.AuditEventRepository;
+import com.example.billing.application.CreditEntryRepository;
 import com.example.billing.application.IdGenerator;
 import com.example.billing.application.InvoiceRepository;
 import com.example.billing.application.PlanRepository;
@@ -66,5 +68,10 @@ public class PersistenceConfiguration {
     @Bean
     public AuditEventRepository auditEventRepository(JdbcClient jdbc) {
         return new JdbcAuditEventRepository(jdbc);
+    }
+
+    @Bean
+    public CreditEntryRepository creditEntryRepository(JdbcClient jdbc) {
+        return new JdbcCreditEntryRepository(jdbc);
     }
 }
